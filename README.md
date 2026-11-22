@@ -29,7 +29,9 @@ agentkit/
 ├── client.py    # Ollama client construction (plain HTTP to localhost:11434)
 ├── memory.py    # remember/recall — file-backed scratch memory across turns
 ├── cli.py       # streaming REPL with live tool-call visibility and an approval gate
-└── tools/       # calculator, sandboxed file read/write, gated shell
+├── tools/       # calculator, sandboxed file read/write, gated shell
+└── rag/         # search_knowledge — chunking, Ollama embeddings, a hand-rolled
+                 #   cosine-similarity vector store (see "Retrieval (RAG)" below)
 ```
 
 ### The tool abstraction (`tool.py`)
@@ -69,6 +71,40 @@ File tools are sandboxed to a single `workspace/` directory: every path is resol
 
 The calculator tool evaluates arithmetic via a restricted `ast` walk (only numeric literals and `+ - * / // % **`) rather than `eval()` — a prompt-injected expression can fail to parse, but it can't execute arbitrary code.
 
+## Retrieval (RAG)
+
+`search_knowledge` lets the agent answer from an indexed knowledge base instead of
+relying on hardcoded context or training data — e.g. pointing it at your own
+repos so it can answer "how does my QRS detector work" by actually retrieving
+the relevant file instead of guessing.
+
+No vector DB library: `agentkit/rag/` chunks text into overlapping character
+windows (`chunking.py`), embeds each chunk via Ollama's `/api/embed`
+(`embed.py`), and holds the result as a plain list of `(text, source, vector)`
+in a hand-rolled cosine-similarity store (`store.py`) that's just JSON on
+disk. At the scale of a few personal repos a linear scan is plenty fast, and
+staying dependency-free keeps the retrieval mechanics as visible as the rest
+of the project.
+
+Build an index once, before chatting:
+
+```bash
+ollama pull nomic-embed-text               # ~274MB, embedding-only model
+uv run python scripts/build_index.py ../ECG-Arrhythmia-Detection ../ecg-qrs
+uv run python scripts/build_index.py ..    # or: index every sibling project
+```
+
+This writes `workspace/rag_index.json`. The CLI loads it automatically on
+startup (`--index-path` to point elsewhere, `--embed-model` to use a
+different embedding model) and registers `search_knowledge` alongside the
+other tools — if no index has been built yet, the tool reports the knowledge
+base is empty instead of erroring.
+
+```bash
+uv run python -m agentkit.cli
+> how does my QRS detector handle noisy ECG signals?
+```
+
 ## Running it
 
 ```bash
@@ -77,6 +113,7 @@ uv run python -m agentkit.cli --enable-shell      # + the gated shell tool
 uv run python -m agentkit.cli --model llama3.1    # any other pulled model
 uv run pytest                                     # unit tests, mocked client, instant, free
 uv run python scripts/run_eval.py                 # eval suite against your local model
+uv run python scripts/build_index.py <dir> [...]   # (re)build the RAG index — see "Retrieval (RAG)"
 ```
 
 ## Eval harness

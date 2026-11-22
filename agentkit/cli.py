@@ -10,22 +10,28 @@ from __future__ import annotations
 
 import sys
 import argparse
+from pathlib import Path
 
 from .agent import Agent
 from .client import DEFAULT_MODEL, make_client
 from .memory import recall, remember
+from .rag import DEFAULT_EMBED_MODEL, configure_retrieval, search_knowledge
+from .rag.tool import DEFAULT_INDEX_PATH
 from .tool import ToolRegistry
 from .tools import calculator, read_file, run_shell, write_file
 
 SYSTEM_PROMPT = """You are a helpful agent with access to tools: a calculator, \
-sandboxed file read/write, a shell, and persistent memory (remember/recall). \
-Use tools when they would give a more reliable answer than reasoning alone \
-- arithmetic, file contents, or running code. Be concise."""
+sandboxed file read/write, a shell, persistent memory (remember/recall), and \
+search_knowledge over an indexed knowledge base. Use tools when they would \
+give a more reliable answer than reasoning alone - arithmetic, file \
+contents, running code, or facts that live in the indexed knowledge base \
+rather than in your training data. Cite the source file when you answer \
+from a search_knowledge result. Be concise."""
 
 
 def build_registry(*, include_shell: bool) -> ToolRegistry:
     registry = ToolRegistry()
-    registry.register_many([calculator, read_file, write_file, remember, recall])
+    registry.register_many([calculator, read_file, write_file, remember, recall, search_knowledge])
     if include_shell:
         registry.register(run_shell)
     return registry
@@ -46,11 +52,25 @@ def main() -> None:
         action="store_true",
         help="Register the run_shell tool (off by default - arbitrary command execution).",
     )
+    parser.add_argument(
+        "--embed-model",
+        default=DEFAULT_EMBED_MODEL,
+        help="Ollama embedding model for search_knowledge (must already be pulled).",
+    )
+    parser.add_argument(
+        "--index-path",
+        type=Path,
+        default=DEFAULT_INDEX_PATH,
+        help="RAG index file to load (build one with scripts/build_index.py).",
+    )
     args = parser.parse_args()
 
     client_kwargs = {"host": args.host} if args.host else {}
+    client = make_client(**client_kwargs)
+    configure_retrieval(client, embed_model=args.embed_model, index_path=args.index_path)
+
     agent = Agent(
-        client=make_client(**client_kwargs),
+        client=client,
         tools=build_registry(include_shell=args.enable_shell),
         system=SYSTEM_PROMPT,
         model=args.model,
